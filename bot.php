@@ -231,6 +231,175 @@ final class TgAlertService
         ]);
     }
 
+    public static function getPhpStatusText(): string
+    {
+        if (PHP_OS_FAMILY !== 'Linux') {
+            throw new RuntimeException('php 状态查询目前仅支持 Linux');
+        }
+
+        [$fpmProcesses, $fpmMasters] = self::readPhpFpmProcessCounts();
+        $redisPorts = self::readConfiguredPorts('TG_PHP_REDIS_PORTS', [6379]);
+        $mysqlPorts = self::readConfiguredPorts('TG_PHP_MYSQL_PORTS', [3306]);
+        $clickHousePorts = self::readConfiguredPorts('TG_PHP_CLICKHOUSE_PORTS', [8123, 8443, 9000, 9440]);
+        $redisConnections = self::countTcpConnectionsForPorts($redisPorts);
+        $mysqlConnections = self::countTcpConnectionsForPorts($mysqlPorts);
+        $clickHouseConnections = self::countTcpConnectionsForPorts($clickHousePorts);
+        $swap = self::readSwapUsage();
+
+        $diskTotal = disk_total_space(__DIR__);
+        $diskFree = disk_free_space(__DIR__);
+        if ($diskTotal === false || $diskFree === false || $diskTotal <= 0) {
+            throw new RuntimeException('无法读取 bot.php 所在磁盘空间');
+        }
+
+        return implode(PHP_EOL, [
+            sprintf(
+                'PHP-FPM: %d 个 worker 进程，%d 个 master（FPM 使用进程，不是线程）',
+                max(0, $fpmProcesses - $fpmMasters),
+                $fpmMasters
+            ),
+            sprintf('Redis TCP 会话（端口 %s）: %d', implode(',', $redisPorts), $redisConnections),
+            sprintf('MySQL TCP 会话（端口 %s）: %d', implode(',', $mysqlPorts), $mysqlConnections),
+            sprintf('ClickHouse TCP 会话（端口 %s）: %d', implode(',', $clickHousePorts), $clickHouseConnections),
+            sprintf('Swap 使用: %.2f / %.2f GiB', $swap['used_kib'] / 1024 / 1024, $swap['total_kib'] / 1024 / 1024),
+            sprintf(
+                '项目所在磁盘: 已用 %.2f / %.2f GiB，可用 %.2f GiB',
+                ($diskTotal - $diskFree) / 1024 / 1024 / 1024,
+                $diskTotal / 1024 / 1024 / 1024,
+                $diskFree / 1024 / 1024 / 1024
+            ),
+        ]);
+    }
+
+    /**
+     * @return array{int, int}
+     */
+    private static function readPhpFpmProcessCounts(): array
+    {
+        $processDirs = glob('/proc/[0-9]*', GLOB_ONLYDIR);
+        if ($processDirs === false) {
+            throw new RuntimeException('无法扫描 /proc 进程信息');
+        }
+
+        $processCount = 0;
+        $masterCount = 0;
+        foreach ($processDirs as $processDir) {
+            $commPath = $processDir . '/comm';
+            $comm = is_readable($commPath) ? file_get_contents($commPath) : false;
+            if ($comm === false) {
+                if (is_dir($processDir)) {
+                    throw new RuntimeException("无法读取 {$commPath}，请检查 /proc 访问权限");
+                }
+                continue;
+            }
+            if (!str_contains(strtolower($comm), 'php-fpm')) {
+                continue;
+            }
+
+            $cmdlinePath = $processDir . '/cmdline';
+            $cmdline = is_readable($cmdlinePath) ? file_get_contents($cmdlinePath) : false;
+            if ($cmdline === false) {
+                if (is_dir($processDir)) {
+                    throw new RuntimeException("无法读取 {$cmdlinePath}，无法区分 PHP-FPM master 和 worker");
+                }
+                continue;
+            }
+            $title = strtolower(str_replace("\0", ' ', $cmdline));
+            $processCount++;
+            if (str_contains($title, 'master process')) {
+                $masterCount++;
+            }
+        }
+
+        return [$processCount, $masterCount];
+    }
+
+    /**
+     * @param array<int, int> $defaults
+     * @return array<int, int>
+     */
+    private static function readConfiguredPorts(string $envName, array $defaults): array
+    {
+        $configuredPorts = getenv($envName);
+        if ($configuredPorts === false || trim($configuredPorts) === '') {
+            return $defaults;
+        }
+
+        $ports = [];
+        foreach (explode(',', $configuredPorts) as $port) {
+            $port = trim($port);
+            if (!ctype_digit($port) || (int)$port < 1 || (int)$port > 65535) {
+                throw new InvalidArgumentException("{$envName} 必须是逗号分隔的有效端口号");
+            }
+            $ports[] = (int)$port;
+        }
+
+        return array_values(array_unique($ports));
+    }
+
+    /**
+     * @param array<int, int> $ports
+     */
+    private static function countTcpConnectionsForPorts(array $ports): int
+    {
+        $files = ['/proc/net/tcp'];
+        if (is_file('/proc/net/tcp6')) {
+            $files[] = '/proc/net/tcp6';
+        }
+
+        $connections = [];
+        foreach ($files as $file) {
+            $contents = file_get_contents($file);
+            if ($contents === false) {
+                throw new RuntimeException("无法读取 {$file}");
+            }
+
+            $lines = preg_split('/\r?\n/', trim($contents));
+            foreach (array_slice($lines, 1) as $line) {
+                if ($line === '') {
+                    continue;
+                }
+                $fields = preg_split('/\s+/', trim($line));
+                if (!isset($fields[1], $fields[2], $fields[3])) {
+                    throw new RuntimeException("无法解析 {$file} 中的 TCP 会话");
+                }
+                if ($fields[3] !== '01') {
+                    continue;
+                }
+
+                $localPort = hexdec(substr($fields[1], strrpos($fields[1], ':') + 1));
+                $remotePort = hexdec(substr($fields[2], strrpos($fields[2], ':') + 1));
+                if (!in_array($localPort, $ports, true) && !in_array($remotePort, $ports, true)) {
+                    continue;
+                }
+
+                $endpoints = [$fields[1], $fields[2]];
+                sort($endpoints, SORT_STRING);
+                $connections[(str_ends_with($file, 'tcp6') ? 'tcp6:' : 'tcp4:') . implode('|', $endpoints)] = true;
+            }
+        }
+
+        return count($connections);
+    }
+
+    /**
+     * @return array{total_kib: int, used_kib: int}
+     */
+    private static function readSwapUsage(): array
+    {
+        $contents = file_get_contents('/proc/meminfo');
+        if ($contents === false
+            || !preg_match('/^SwapTotal:\s+(\d+)\s+kB$/m', $contents, $totalMatch)
+            || !preg_match('/^SwapFree:\s+(\d+)\s+kB$/m', $contents, $freeMatch)
+        ) {
+            throw new RuntimeException('无法读取 Swap 使用情况');
+        }
+
+        $total = (int)$totalMatch[1];
+        $free = min($total, (int)$freeMatch[1]);
+        return ['total_kib' => $total, 'used_kib' => $total - $free];
+    }
+
     /**
      * @return array{total: int, idle: int, cores: int}
      */
@@ -1542,6 +1711,7 @@ SQL);
             return match ($cmd) {
                 '/start', '/help' => $this->helpText(),
                 '/status' => TgAlertService::getServerStatusText(),
+                '/php' => TgAlertService::getPhpStatusText(),
                 '/myid' => "当前 chat_id: {$chatId}，from.id: {$senderId}",
                 '/group_add' => $this->cmdGroupAdd($parts),
                 '/group_list' => $this->cmdGroupList(),
@@ -1684,6 +1854,7 @@ SQL);
             '【TG 预警管理指令（仅管理员可用）】',
             '/myid - 查看当前 chat_id 与 from.id',
             '/status - 查询服务器 CPU、内存、TCP 连接等状态',
+            '/php - 查询 PHP-FPM、数据库 TCP 会话、Swap 和磁盘',
             '/group_add <名称> [备注] - 新增分组',
             '/group_list - 查看分组列表',
             '/group_update <分组ID> <新名称> [新备注] - 修改分组',
@@ -1873,9 +2044,12 @@ SQL);
 
 if (PHP_SAPI === 'cli' && isset($argv[0]) && realpath($argv[0]) === __FILE__) {
     $subCmd = $argv[1] ?? 'default';
-    if ($subCmd === 'status') {
+    if ($subCmd === 'status' || $subCmd === 'php') {
         try {
-            echo TgAlertService::getServerStatusText() . PHP_EOL;
+            $statusText = $subCmd === 'status'
+                ? TgAlertService::getServerStatusText()
+                : TgAlertService::getPhpStatusText();
+            echo $statusText . PHP_EOL;
             exit(0);
         } catch (Throwable $e) {
             fwrite(STDERR, '服务器状态查询失败: ' . $e->getMessage() . PHP_EOL);
@@ -1915,6 +2089,7 @@ if (PHP_SAPI === 'cli' && isset($argv[0]) && realpath($argv[0]) === __FILE__) {
   php bot.php send <chat_id> <msg>  发送预警消息
   php bot.php offset                查看当前持久化的 last_update_id
   php bot.php status                查看服务器状态（Linux）
+  php bot.php php                   查看 PHP-FPM、数据库 TCP 会话、Swap 和磁盘
 
 配置文件:
   编辑 bot.php 同目录的 .env 文件
