@@ -1719,7 +1719,7 @@ if (PHP_SAPI === 'cli' && isset($argv[0]) && realpath($argv[0]) === __FILE__) {
         },
     ]);
 
-    $subCmd = $argv[1] ?? 'poll';
+    $subCmd = $argv[1] ?? 'default';
     switch ($subCmd) {
         case 'poll':
             $service->runLongPolling();
