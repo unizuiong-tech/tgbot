@@ -215,7 +215,7 @@ final class TgAlertService
         $memoryUsed = ($status['memory_total_kib'] - $status['memory_available_kib']) / 1024 / 1024;
         $uptime = $status['uptime_seconds'];
 
-        return implode(PHP_EOL, [
+        $serverLines = [
             sprintf('服务器: %s', $status['hostname']),
             sprintf('CPU 使用率: %.1f%%（%d 核）', $status['cpu_usage_percent'], $status['cpu_cores']),
             sprintf('内存使用: %.2f / %.2f GiB（%.1f%%）', $memoryUsed, $memoryTotal, ($memoryUsed / $memoryTotal) * 100),
@@ -228,7 +228,9 @@ final class TgAlertService
                 intdiv($uptime % 3600, 60),
                 $uptime % 60
             ),
-        ]);
+        ];
+
+        return implode(PHP_EOL, array_merge($serverLines, explode(PHP_EOL, self::getPhpStatusText())));
     }
 
     public static function getPhpStatusText(): string
@@ -1711,7 +1713,6 @@ SQL);
             return match ($cmd) {
                 '/start', '/help' => $this->helpText(),
                 '/status' => TgAlertService::getServerStatusText(),
-                '/php' => TgAlertService::getPhpStatusText(),
                 '/myid' => "当前 chat_id: {$chatId}，from.id: {$senderId}",
                 '/group_add' => $this->cmdGroupAdd($parts),
                 '/group_list' => $this->cmdGroupList(),
@@ -1853,8 +1854,7 @@ SQL);
         return implode("\n", [
             '【TG 预警管理指令（仅管理员可用）】',
             '/myid - 查看当前 chat_id 与 from.id',
-            '/status - 查询服务器 CPU、内存、TCP 连接等状态',
-            '/php - 查询 PHP-FPM、数据库 TCP 会话、Swap 和磁盘',
+            '/status - 查询服务器资源、PHP-FPM、数据库连接及磁盘状态',
             '/group_add <名称> [备注] - 新增分组',
             '/group_list - 查看分组列表',
             '/group_update <分组ID> <新名称> [新备注] - 修改分组',
@@ -2044,12 +2044,9 @@ SQL);
 
 if (PHP_SAPI === 'cli' && isset($argv[0]) && realpath($argv[0]) === __FILE__) {
     $subCmd = $argv[1] ?? 'default';
-    if ($subCmd === 'status' || $subCmd === 'php') {
+    if ($subCmd === 'status') {
         try {
-            $statusText = $subCmd === 'status'
-                ? TgAlertService::getServerStatusText()
-                : TgAlertService::getPhpStatusText();
-            echo $statusText . PHP_EOL;
+            echo TgAlertService::getServerStatusText() . PHP_EOL;
             exit(0);
         } catch (Throwable $e) {
             fwrite(STDERR, '服务器状态查询失败: ' . $e->getMessage() . PHP_EOL);
@@ -2088,8 +2085,7 @@ if (PHP_SAPI === 'cli' && isset($argv[0]) && realpath($argv[0]) === __FILE__) {
   php bot.php poll                  启动常驻 getUpdates 长轮询进程
   php bot.php send <chat_id> <msg>  发送预警消息
   php bot.php offset                查看当前持久化的 last_update_id
-  php bot.php status                查看服务器状态（Linux）
-  php bot.php php                   查看 PHP-FPM、数据库 TCP 会话、Swap 和磁盘
+  php bot.php status                查看服务器及 PHP-FPM、数据库、磁盘状态（Linux）
 
 配置文件:
   编辑 bot.php 同目录的 .env 文件
