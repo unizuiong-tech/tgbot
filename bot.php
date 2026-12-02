@@ -247,6 +247,7 @@ final class TgAlertService
         $mysqlConnections = self::countTcpConnectionsForPorts($mysqlPorts);
         $clickHouseConnections = self::countTcpConnectionsForPorts($clickHousePorts);
         $swap = self::readSwapUsage();
+        $unixSockets = self::readUnixSocketCounts();
 
         $diskTotal = disk_total_space(__DIR__);
         $diskFree = disk_free_space(__DIR__);
@@ -263,6 +264,11 @@ final class TgAlertService
             sprintf('Redis TCP 会话（端口 %s）: %d', implode(',', $redisPorts), $redisConnections),
             sprintf('MySQL TCP 会话（端口 %s）: %d', implode(',', $mysqlPorts), $mysqlConnections),
             sprintf('ClickHouse TCP 会话（端口 %s）: %d', implode(',', $clickHousePorts), $clickHouseConnections),
+            sprintf(
+                'Unix Socket（当前网络命名空间）: %d 个条目，%d 个已连接端点（一条连接通常有两个端点）',
+                $unixSockets['total'],
+                $unixSockets['connected_endpoints']
+            ),
             sprintf('Swap 使用: %.2f / %.2f GiB', $swap['used_kib'] / 1024 / 1024, $swap['total_kib'] / 1024 / 1024),
             sprintf(
                 '项目所在磁盘: 已用 %.2f / %.2f GiB，可用 %.2f GiB',
@@ -400,6 +406,41 @@ final class TgAlertService
         $total = (int)$totalMatch[1];
         $free = min($total, (int)$freeMatch[1]);
         return ['total_kib' => $total, 'used_kib' => $total - $free];
+    }
+
+    /**
+     * @return array{total: int, connected_endpoints: int}
+     */
+    private static function readUnixSocketCounts(): array
+    {
+        $contents = file_get_contents('/proc/net/unix');
+        if ($contents === false) {
+            throw new RuntimeException('无法读取 /proc/net/unix');
+        }
+
+        $lines = preg_split('/\r?\n/', trim($contents));
+        if ($lines === false || !str_starts_with($lines[0] ?? '', 'Num')) {
+            throw new RuntimeException('无法解析 /proc/net/unix');
+        }
+
+        $total = 0;
+        $connectedEndpoints = 0;
+        foreach (array_slice($lines, 1) as $line) {
+            if ($line === '') {
+                continue;
+            }
+            $fields = preg_split('/\s+/', trim($line));
+            if (!isset($fields[5])) {
+                throw new RuntimeException('无法解析 /proc/net/unix 中的 Socket 状态');
+            }
+
+            $total++;
+            if ($fields[5] === '03') {
+                $connectedEndpoints++;
+            }
+        }
+
+        return ['total' => $total, 'connected_endpoints' => $connectedEndpoints];
     }
 
     /**
@@ -1854,7 +1895,7 @@ SQL);
         return implode("\n", [
             '【TG 预警管理指令（仅管理员可用）】',
             '/myid - 查看当前 chat_id 与 from.id',
-            '/status - 查询服务器资源、PHP-FPM、数据库连接及磁盘状态',
+            '/status - 查询服务器资源、PHP-FPM、数据库连接、Unix Socket 及磁盘状态',
             '/group_add <名称> [备注] - 新增分组',
             '/group_list - 查看分组列表',
             '/group_update <分组ID> <新名称> [新备注] - 修改分组',
@@ -2085,7 +2126,7 @@ if (PHP_SAPI === 'cli' && isset($argv[0]) && realpath($argv[0]) === __FILE__) {
   php bot.php poll                  启动常驻 getUpdates 长轮询进程
   php bot.php send <chat_id> <msg>  发送预警消息
   php bot.php offset                查看当前持久化的 last_update_id
-  php bot.php status                查看服务器及 PHP-FPM、数据库、磁盘状态（Linux）
+  php bot.php status                查看服务器、PHP-FPM、数据库、Unix Socket 及磁盘状态（Linux）
 
 配置文件:
   编辑 bot.php 同目录的 .env 文件
