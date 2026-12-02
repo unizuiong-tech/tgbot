@@ -134,6 +134,163 @@ final class TgAlertService
         return $this->pdo;
     }
 
+    /**
+     * @return array{
+     *   hostname: string,
+     *   cpu_cores: int,
+     *   cpu_usage_percent: float,
+     *   memory_total_kib: int,
+     *   memory_available_kib: int,
+     *   tcp_established: int,
+     *   tcp_listening: int,
+     *   load_average: array{float, float, float},
+     *   uptime_seconds: int
+     * }
+     */
+    public static function getServerStatus(): array
+    {
+        if (PHP_OS_FAMILY !== 'Linux') {
+            throw new RuntimeException('服务器状态查询目前仅支持 Linux');
+        }
+
+        $cpuStart = self::readCpuCounters();
+        sleep(1);
+        $cpuEnd = self::readCpuCounters();
+        $totalDelta = $cpuEnd['total'] - $cpuStart['total'];
+        if ($totalDelta <= 0) {
+            throw new RuntimeException('无法计算 CPU 使用率');
+        }
+        $idleDelta = $cpuEnd['idle'] - $cpuStart['idle'];
+        $cpuUsage = max(0.0, min(100.0, (1 - ($idleDelta / $totalDelta)) * 100));
+
+        $memoryContents = file_get_contents('/proc/meminfo');
+        if ($memoryContents === false) {
+            throw new RuntimeException('无法读取 /proc/meminfo');
+        }
+        preg_match_all('/^([A-Za-z_]+):\s+(\d+)\s+kB$/m', $memoryContents, $memoryMatches);
+        $memory = array_combine($memoryMatches[1], array_map('intval', $memoryMatches[2]));
+        $memoryTotal = $memory['MemTotal'] ?? 0;
+        $memoryAvailable = $memory['MemAvailable']
+            ?? (($memory['MemFree'] ?? 0) + ($memory['Buffers'] ?? 0) + ($memory['Cached'] ?? 0));
+        if ($memoryTotal <= 0) {
+            throw new RuntimeException('无法解析服务器内存信息');
+        }
+        $memoryAvailable = min($memoryTotal, $memoryAvailable);
+
+        $tcpCounts = self::readTcpConnectionCounts();
+        $loadAverage = sys_getloadavg();
+        if (!is_array($loadAverage) || count($loadAverage) < 3) {
+            throw new RuntimeException('无法读取系统负载');
+        }
+        $uptimeContents = file_get_contents('/proc/uptime');
+        if ($uptimeContents === false || !preg_match('/^(\d+(?:\.\d+)?)/', $uptimeContents, $uptimeMatch)) {
+            throw new RuntimeException('无法读取服务器运行时间');
+        }
+        $hostname = gethostname();
+        if ($hostname === false) {
+            throw new RuntimeException('无法读取服务器主机名');
+        }
+
+        return [
+            'hostname' => $hostname,
+            'cpu_cores' => $cpuStart['cores'],
+            'cpu_usage_percent' => $cpuUsage,
+            'memory_total_kib' => $memoryTotal,
+            'memory_available_kib' => $memoryAvailable,
+            'tcp_established' => $tcpCounts['established'],
+            'tcp_listening' => $tcpCounts['listening'],
+            'load_average' => [
+                (float)$loadAverage[0],
+                (float)$loadAverage[1],
+                (float)$loadAverage[2],
+            ],
+            'uptime_seconds' => (int)(float)$uptimeMatch[1],
+        ];
+    }
+
+    public static function getServerStatusText(): string
+    {
+        $status = self::getServerStatus();
+        $memoryTotal = $status['memory_total_kib'] / 1024 / 1024;
+        $memoryUsed = ($status['memory_total_kib'] - $status['memory_available_kib']) / 1024 / 1024;
+        $uptime = $status['uptime_seconds'];
+
+        return implode(PHP_EOL, [
+            sprintf('服务器: %s', $status['hostname']),
+            sprintf('CPU 使用率: %.1f%%（%d 核）', $status['cpu_usage_percent'], $status['cpu_cores']),
+            sprintf('内存使用: %.2f / %.2f GiB（%.1f%%）', $memoryUsed, $memoryTotal, ($memoryUsed / $memoryTotal) * 100),
+            sprintf('TCP 连接: %d 个已建立，%d 个监听', $status['tcp_established'], $status['tcp_listening']),
+            sprintf('系统负载（1/5/15 分钟）: %.2f, %.2f, %.2f', ...$status['load_average']),
+            sprintf(
+                '运行时间: %d 天 %02d:%02d:%02d',
+                intdiv($uptime, 86400),
+                intdiv($uptime % 86400, 3600),
+                intdiv($uptime % 3600, 60),
+                $uptime % 60
+            ),
+        ]);
+    }
+
+    /**
+     * @return array{total: int, idle: int, cores: int}
+     */
+    private static function readCpuCounters(): array
+    {
+        $contents = file_get_contents('/proc/stat');
+        if ($contents === false || !preg_match('/^cpu\s+(.+)$/m', $contents, $cpuMatch)) {
+            throw new RuntimeException('无法读取 /proc/stat 中的 CPU 信息');
+        }
+
+        $values = array_map('intval', preg_split('/\s+/', trim($cpuMatch[1])));
+        if (count($values) < 4) {
+            throw new RuntimeException('无法解析 /proc/stat 中的 CPU 信息');
+        }
+        $values = array_slice($values, 0, 8);
+
+        preg_match_all('/^cpu\d+\s/m', $contents, $coreMatches);
+        return [
+            'total' => array_sum($values),
+            'idle' => $values[3] + ($values[4] ?? 0),
+            'cores' => max(1, count($coreMatches[0])),
+        ];
+    }
+
+    /**
+     * @return array{established: int, listening: int}
+     */
+    private static function readTcpConnectionCounts(): array
+    {
+        $counts = ['established' => 0, 'listening' => 0];
+        $files = ['/proc/net/tcp'];
+        if (is_file('/proc/net/tcp6')) {
+            $files[] = '/proc/net/tcp6';
+        }
+
+        foreach ($files as $file) {
+            $contents = file_get_contents($file);
+            if ($contents === false) {
+                throw new RuntimeException("无法读取 {$file}");
+            }
+            $lines = preg_split('/\r?\n/', trim($contents));
+            foreach (array_slice($lines, 1) as $line) {
+                if ($line === '') {
+                    continue;
+                }
+                $fields = preg_split('/\s+/', trim($line));
+                if (!isset($fields[3])) {
+                    throw new RuntimeException("无法解析 {$file} 中的 TCP 连接信息");
+                }
+                if ($fields[3] === '01') {
+                    $counts['established']++;
+                } elseif ($fields[3] === '0A') {
+                    $counts['listening']++;
+                }
+            }
+        }
+
+        return $counts;
+    }
+
     public function requestStop(): void
     {
         $this->shouldStop = true;
@@ -1384,6 +1541,7 @@ SQL);
         try {
             return match ($cmd) {
                 '/start', '/help' => $this->helpText(),
+                '/status' => TgAlertService::getServerStatusText(),
                 '/myid' => "当前 chat_id: {$chatId}，from.id: {$senderId}",
                 '/group_add' => $this->cmdGroupAdd($parts),
                 '/group_list' => $this->cmdGroupList(),
@@ -1525,6 +1683,7 @@ SQL);
         return implode("\n", [
             '【TG 预警管理指令（仅管理员可用）】',
             '/myid - 查看当前 chat_id 与 from.id',
+            '/status - 查询服务器 CPU、内存、TCP 连接等状态',
             '/group_add <名称> [备注] - 新增分组',
             '/group_list - 查看分组列表',
             '/group_update <分组ID> <新名称> [新备注] - 修改分组',
@@ -1713,13 +1872,23 @@ SQL);
 // =========================================================================
 
 if (PHP_SAPI === 'cli' && isset($argv[0]) && realpath($argv[0]) === __FILE__) {
+    $subCmd = $argv[1] ?? 'default';
+    if ($subCmd === 'status') {
+        try {
+            echo TgAlertService::getServerStatusText() . PHP_EOL;
+            exit(0);
+        } catch (Throwable $e) {
+            fwrite(STDERR, '服务器状态查询失败: ' . $e->getMessage() . PHP_EOL);
+            exit(1);
+        }
+    }
+
     $service = TgAlertService::make([
         'fallback_handler' => static function (array $ctx): void {
             fwrite(STDERR, '[FALLBACK] ' . json_encode($ctx, JSON_UNESCAPED_UNICODE) . PHP_EOL);
         },
     ]);
 
-    $subCmd = $argv[1] ?? 'default';
     switch ($subCmd) {
         case 'poll':
             $service->runLongPolling();
@@ -1745,6 +1914,7 @@ if (PHP_SAPI === 'cli' && isset($argv[0]) && realpath($argv[0]) === __FILE__) {
   php bot.php poll                  启动常驻 getUpdates 长轮询进程
   php bot.php send <chat_id> <msg>  发送预警消息
   php bot.php offset                查看当前持久化的 last_update_id
+  php bot.php status                查看服务器状态（Linux）
 
 配置文件:
   编辑 bot.php 同目录的 .env 文件
