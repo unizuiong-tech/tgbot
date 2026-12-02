@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TG 预警机器人接口与使用文档</title>
+  <style>
+    :root {
+      --bg: #f5f7fb;
+      --panel: #fff;
+      --text: #172033;
+      --muted: #667085;
+      --line: #e4e7ec;
+      --primary: #3157d5;
+      --primary-soft: #edf2ff;
+      --code: #101828;
+      --danger: #b42318;
+      --ok: #067647;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; font-family: -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; color: var(--text); background: var(--bg); }
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .layout { display: grid; grid-template-columns: 260px minmax(0, 980px); gap: 28px; max-width: 1328px; margin: 0 auto; padding: 24px; }
+    .nav { position: sticky; top: 24px; align-self: start; height: calc(100vh - 48px); overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+    .nav h1 { margin: 0 0 4px; font-size: 18px; }
+    .nav p { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
+    .nav ul { margin: 0; padding: 0; list-style: none; }
+    .nav li { margin: 3px 0; }
+    .nav a { display: block; padding: 7px 9px; border-radius: 7px; color: #344054; font-size: 14px; }
+    .nav a:hover { background: var(--primary-soft); text-decoration: none; }
+    main { min-width: 0; }
+    section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 28px; margin-bottom: 18px; }
+    h2 { margin: 0 0 18px; padding-bottom: 10px; border-bottom: 1px solid var(--line); font-size: 24px; }
+    h3 { margin: 24px 0 10px; font-size: 17px; }
+    h4 { margin: 16px 0 8px; font-size: 15px; }
+    p, li { line-height: 1.72; }
+    code { font-family: "SFMono-Regular",Consolas,"Liberation Mono",monospace; background: #eef1f5; border-radius: 4px; padding: 1px 5px; color: #344054; }
+    pre { overflow: auto; margin: 10px 0; border-radius: 9px; background: var(--code); color: #f2f4f7; padding: 16px; line-height: 1.55; }
+    pre code { background: transparent; color: inherit; padding: 0; }
+    table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 14px; }
+    th, td { border: 1px solid var(--line); padding: 9px 10px; text-align: left; vertical-align: top; }
+    th { background: #f8fafc; }
+    .badge { display: inline-block; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
+    .badge.ok { background: #ecfdf3; color: var(--ok); }
+    .badge.warn { background: #fff6ed; color: #b54708; }
+    .badge.danger { background: #fee4e2; color: var(--danger); }
+    .note { border-left: 4px solid var(--primary); background: var(--primary-soft); padding: 12px 14px; margin: 12px 0; border-radius: 4px; }
+    .warning { border-left: 4px solid #f79009; background: #fffaeb; padding: 12px 14px; margin: 12px 0; border-radius: 4px; }
+    .method { display: inline-block; border-radius: 5px; background: #eef4ff; color: #175cd3; padding: 3px 7px; font-weight: 700; font-size: 12px; }
+    .small { color: var(--muted); font-size: 13px; }
+    @media (max-width: 900px) {
+      .layout { display: block; padding: 12px; }
+      .nav { position: relative; top: 0; height: auto; margin-bottom: 12px; }
+      section { padding: 18px; }
+      table { display: block; overflow-x: auto; white-space: nowrap; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="nav">
+      <h1>TG 预警服务</h1>
+      <p><code>bot.php</code> 使用文档</p>
+      <ul>
+        <li><a href="#overview">概述</a></li>
+        <li><a href="#requirements">运行要求</a></li>
+        <li><a href="#quick-start">快速启动</a></li>
+        <li><a href="#environment">环境变量</a></li>
+        <li><a href="#cli">CLI 命令</a></li>
+        <li><a href="#php-api">PHP API</a></li>
+        <li><a href="#telegram-commands">Telegram 指令</a></li>
+        <li><a href="#send-result">发送结果</a></li>
+        <li><a href="#database">数据库结构</a></li>
+        <li><a href="#workflow">发送与限流流程</a></li>
+        <li><a href="#security">安全说明</a></li>
+        <li><a href="#operations">运维与故障排查</a></li>
+      </ul>
+    </aside>
+
+    <main>
+      <section id="overview">
+        <h2>概述</h2>
+        <p><code>bot.php</code> 是一个无框架、基于 PHP 和 SQLite 的 Telegram 预警管理与发送服务。支持机器人分组、机器人状态、群组绑定、多机器人轮询发送、限流退避，以及通过控制机器人执行管理指令。</p>
+        <div class="note">
+          服务不要求公网 HTTPS。管理指令使用 Telegram <code>getUpdates</code> 长轮询；业务程序可直接引入文件调用 <code>sendAlert()</code> 或执行 CLI 的 <code>send</code> 命令。
+        </div>
+        <h3>核心能力</h3>
+        <ul>
+          <li>机器人、机器人分组、目标群组的增删改查。</li>
+          <li>按分组选择启用且未冷却的 Bot。</li>
+          <li>处理 Telegram <code>retry_after</code> 与网络模糊结果。</li>
+          <li>SQLite 持久化轮询游标和多步操作会话。</li>
+          <li>管理员 chat_id 或 user_id 白名单。</li>
+          <li>强制删除分组时可将 Bot 和群组迁移到目标分组。</li>
+        </ul>
+      </section>
+
+      <section id="requirements">
+        <h2>运行要求</h2>
+        <table>
+          <tr><th>项目</th><th>要求</th></tr>
+          <tr><td>PHP</td><td>建议 PHP 8.1 或更高；脚本使用 <code>match</code>、联合类型等现代语法。</td></tr>
+          <tr><td>PDO SQLite</td><td>必须启用 <code>pdo_sqlite</code>。</td></tr>
+          <tr><td>cURL</td><td>必须启用 PHP cURL 扩展，用于 Telegram Bot API。</td></tr>
+          <tr><td>mbstring</td><td>可选，未安装时脚本会回退到字符串截断与字符长度计算。</td></tr>
+          <tr><td>pcntl</td><td>可选；在 CLI/Linux 系统中用于响应 SIGTERM/SIGINT。</td></tr>
+          <tr><td>文件权限</td><td>数据库目录需要可读写；默认数据文件及 WAL/SHM 文件会限制为仅所属用户可读写。</td></tr>
+        </table>
+        <pre><code>php -v
+php -m | grep -E 'pdo_sqlite|curl|mbstring|pcntl'</code></pre>
+      </section>
+
+      <section id="quick-start">
+        <h2>快速启动</h2>
+        <h3>1. 创建并编辑 .env 文件</h3>
+        <pre><code>cp .env.example .env
+chmod 600 .env</code></pre>
+        <p>随后编辑 <code>.env</code>，填入控制 Bot Token、管理员 ID 和数据库路径。</p>
+        <pre><code>TG_CONTROLLER_BOT_TOKEN=123456789:xxxxxxxx
+TG_ALERT_ADMIN_CHATS=123456789,987654321
+TG_ALERT_DB=/data/tg/tg_alert.sqlite
+TG_POLL_TIMEOUT=15
+TG_DEFAULT_RETRY_AFTER=30
+TG_MAX_SEND_RETRIES=10
+TG_MAX_SLEEP_SECONDS=60
+TG_RESPECT_RETRY_AFTER_SLEEP=true
+TG_SESSION_TTL=600</code></pre>
+        <p>脚本会自动读取 <code>bot.php</code> 同目录的 <code>.env</code>。变量值可用单引号或双引号包裹。进程环境中已存在的同名变量优先于 <code>.env</code>。</p>
+
+        <h3>2. 获取个人 user_id 并配置管理员</h3>
+        <ol>
+          <li>在 Telegram 搜索 <code>@userinfobot</code>，打开私聊并点“开始”或发送 <code>/start</code>，记下它回复的数字 user_id。不要向它发送 Token 或其他敏感信息。</li>
+          <li>把这个数字填入 <code>.env</code> 的 <code>TG_ALERT_ADMIN_CHATS</code>。多个管理员用英文逗号分隔。</li>
+          <li>控制 Bot 的 <code>/myid</code> 需要先通过管理员校验，因此不能在白名单为空时用它来获取初始 user_id。</li>
+        </ol>
+        <pre><code>TG_ALERT_ADMIN_CHATS=你的个人user_id,另一位管理员的user_id</code></pre>
+
+        <h3>3. 启动控制机器人长轮询</h3>
+        <pre><code>php bot.php poll</code></pre>
+        <p>启动后，在 Telegram 搜索 <code>.env</code> 中配置的控制 Bot 用户名，打开私聊并点“开始”，然后发送 <code>/help</code>。此时也可以发送 <code>/myid</code> 查看本次聊天的 chat_id 和 user_id。</p>
+        <p>如果进程此前已在运行，修改 <code>.env</code> 后必须先停止旧进程，再重新启动，旧进程不会自动重新读取配置。</p>
+
+        <h3>4. 添加机器人分组和 Bot</h3>
+        <pre><code>/group_add 生产告警 核心生产环境
+/group_list
+/bot_add 1 AlertBot 123456789:xxxxxxxx @AlertBot
+/bot_list 1</code></pre>
+
+        <h3>5. 绑定目标群组</h3>
+        <pre><code>/chat_bind -1001234567890 1 运维告警群
+/chat_list 1</code></pre>
+
+        <h3>6. 发送预警</h3>
+        <pre><code>/send -1001234567890 生产环境 CPU 使用率超过 90%</code></pre>
+        <p>也可以使用业务脚本或 CLI 发送：</p>
+        <pre><code>php bot.php send "-1001234567890" "生产环境告警"</code></pre>
+      </section>
+
+      <section id="environment">
+        <h2>.env 配置</h2>
+        <table>
+          <tr><th>变量</th><th>默认值</th><th>说明</th></tr>
+          <tr><td><code>TG_CONTROLLER_BOT_TOKEN</code></td><td>空</td><td>控制机器人 Token；启动 <code>poll</code> 必填。</td></tr>
+          <tr><td><code>TG_ALERT_ADMIN_CHATS</code></td><td>空</td><td>逗号分隔的管理员 chat_id/user_id；为空时拒绝所有管理操作。</td></tr>
+          <tr><td><code>TG_ALERT_DB</code></td><td><code>bot.php</code> 同目录下的 <code>sqlite/tg_alert.sqlite</code></td><td>SQLite 数据库文件路径。留空时自动创建 <code>sqlite</code> 目录；也可指定绝对路径。</td></tr>
+          <tr><td><code>TG_POLL_TIMEOUT</code></td><td>15</td><td>长轮询等待秒数，脚本限制在 1～60 秒。</td></tr>
+          <tr><td><code>TG_DEFAULT_RETRY_AFTER</code></td><td>30</td><td>Telegram 未提供 <code>retry_after</code> 时的 Bot 冷却秒数。</td></tr>
+          <tr><td><code>TG_MAX_SEND_RETRIES</code></td><td>10</td><td>一条消息最多尝试的 Bot 次数。</td></tr>
+          <tr><td><code>TG_MAX_SLEEP_SECONDS</code></td><td>60</td><td>单次冷却等待的最大秒数。</td></tr>
+          <tr><td><code>TG_RESPECT_RETRY_AFTER_SLEEP</code></td><td>true</td><td>是否等待冷却和 Telegram 的 <code>retry_after</code>。</td></tr>
+          <tr><td><code>TG_SESSION_TTL</code></td><td>600</td><td>多步管理会话有效期秒数，最少 60 秒。</td></tr>
+        </table>
+        <div class="warning">
+          管理员白名单为空时，所有管理指令都不会放行。生产部署前应明确配置 chat_id 或 user_id。
+        </div>
+        <div class="warning">
+          <code>.env</code> 包含机器人 Token。请限制文件权限，避免提交到公开仓库；Apache 部署已通过同目录 <code>.htaccess</code> 禁止访问，但 Nginx 需在站点配置中单独拒绝访问以 <code>.env</code> 开头的文件。
+        </div>
+      </section>
+
+      <section id="cli">
+        <h2>CLI 命令</h2>
+        <h3>启动长轮询</h3>
+        <pre><code>php bot.php poll</code></pre>
+        <p>启动控制机器人。按 Ctrl+C、SIGINT 或 SIGTERM 可停止；进程只允许一个实例持有轮询锁。</p>
+
+        <h3>发送预警</h3>
+        <pre><code>php bot.php send "&lt;chat_id&gt;" "&lt;消息内容&gt;"</code></pre>
+        <p>成功时退出码为 <code>0</code>；目标不存在、发送失败或参数无效时退出码为 <code>1</code>。输出为 JSON。</p>
+
+        <h3>查看轮询游标</h3>
+        <pre><code>php bot.php offset</code></pre>
+        <p>读取 <code>tg_bot_state.last_update_id</code> 对应的 <code>offset</code>。</p>
+
+        <h3>查看帮助</h3>
+        <pre><code>php bot.php</code></pre>
+        <p>也可执行 <code>php bot.php help</code> 或任何未识别子命令。</p>
+      </section>
+
+      <section id="php-api">
+        <h2>PHP API</h2>
+        <h3>引入与创建实例</h3>
+        <pre><code>&lt;?php
+require_once __DIR__ . '/bot.php';
+
+$svc = TgAlertService::make([
+    'fallback_handler' =&gt; static function (array $ctx): void {
+        error_log(json_encode($ctx, JSON_UNESCAPED_UNICODE));
+    },
+]);</code></pre>
+        <p><code>.env</code> 会在引入 <code>bot.php</code> 时自动加载。构造参数数组中的值优先级高于环境变量和 <code>.env</code>，可在代码中按需覆盖。</p>
+
+        <h3>构造配置</h3>
+        <table>
+          <tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+          <tr><td><code>db_path</code></td><td>string</td><td><code>__DIR__/sqlite/tg_alert.sqlite</code></td><td>SQLite 数据库路径；未指定时也可由 <code>TG_ALERT_DB</code> 覆盖。</td></tr>
+          <tr><td><code>default_retry_after</code></td><td>int</td><td>30</td><td>Telegram 未提供 retry_after 时的冷却秒数。</td></tr>
+          <tr><td><code>max_send_retries</code></td><td>int</td><td>10</td><td>一条消息最多尝试的次数。</td></tr>
+          <tr><td><code>max_sleep_seconds</code></td><td>int</td><td>60</td><td>单次退避等待上限。</td></tr>
+          <tr><td><code>respect_retry_after_sleep</code></td><td>bool</td><td>true</td><td>是否遵循冷却和 retry_after 等待。</td></tr>
+          <tr><td><code>poll_timeout</code></td><td>int</td><td>15，范围 1～60</td><td>getUpdates 长轮询等待时间。</td></tr>
+          <tr><td><code>session_ttl</code></td><td>int</td><td>600，最少 60</td><td>多步会话有效期秒数。</td></tr>
+          <tr><td><code>admin_chat_ids</code></td><td>array</td><td>空</td><td>管理员 chat_id 或 user_id。</td></tr>
+          <tr><td><code>controller_bot_token</code></td><td>?string</td><td>空</td><td>控制机器人 Token；启动轮询时必需。</td></tr>
+          <tr><td><code>fallback_handler</code></td><td>?callable</td><td>空</td><td>发送失败时接收上下文字段的回调。</td></tr>
+        </table>
+
+        <h3><span class="method">PHP</span> sendAlert()</h3>
+        <pre><code>$result = $svc-&gt;sendAlert(
+    '-1001234567890',
+    '生产环境告警',
+    [
+        'parse_mode' =&gt; 'HTML',
+        'disable_web_page_preview' =&gt; true,
+    ]
+);</code></pre>
+        <p>消息不能为空，且最多 4096 个字符。目标群组必须存在且状态为启用；发送成功时返回 Bot 信息。</p>
+
+        <h3><span class="method">PHP</span> 分组方法</h3>
+        <table>
+          <tr><th>方法</th><th>说明</th></tr>
+          <tr><td><code>createGroup(string $name, ?string $remark = null): int</code></td><td>创建分组并返回 ID。</td></tr>
+          <tr><td><code>listGroups(): array</code></td><td>列出分组及 Bot、群组数量。</td></tr>
+          <tr><td><code>getGroup(int $id): ?array</code></td><td>按 ID 获取分组。</td></tr>
+          <tr><td><code>updateGroup(int $id, array $data): bool</code></td><td>支持 <code>name</code>、<code>remark</code> 字段。</td></tr>
+          <tr><td><code>deleteGroup(int $id, bool $force = false, ?int $migrateToGroupId = null): bool</code></td><td>非强制删除有关联时抛错；强制删除前迁移关联数据，未指定目标时优先迁移到 <code>default</code> 分组。</td></tr>
+        </table>
+
+        <h3><span class="method">PHP</span> Bot 方法</h3>
+        <table>
+          <tr><th>方法</th><th>说明</th></tr>
+          <tr><td><code>createBot(int $groupId, string $botName, string $botToken, ?string $botUsername = null, int $status = 1): int</code></td><td>添加 Bot。</td></tr>
+          <tr><td><code>listBots(?int $groupId = null, bool $includeSensitive = false): array</code></td><td>默认脱敏；设为 true 时返回完整 bot_token。</td></tr>
+          <tr><td><code>getBot(int $id, bool $includeSensitive = false): ?array</code></td><td>默认脱敏；设为 true 时返回完整 bot_token。</td></tr>
+          <tr><td><code>updateBot(int $id, array $data): bool</code></td><td>支持分组、名称、用户名、Token、状态、冷却时间和清除错误。</td></tr>
+          <tr><td><code>deleteBot(int $id): bool</code></td><td>删除指定 Bot。</td></tr>
+          <tr><td><code>maskToken(string $token): string</code></td><td>静态方法，将 Token 脱敏为前缀和后缀。</td></tr>
+        </table>
+        <div class="warning">
+          <code>includeSensitive=true</code> 具有安全风险。除发送或维护接口明确需要明文外，应始终使用默认脱敏模式。
+        </div>
+
+        <h3><span class="method">PHP</span> 群组绑定方法</h3>
+        <table>
+          <tr><th>方法</th><th>说明</th></tr>
+          <tr><td><code>bindChat(string $chatId, string $chatName, int $botGroupId, int $status = 1): int</code></td><td>绑定或覆盖已有 chat_id 的配置。</td></tr>
+          <tr><td><code>listChats(?int $botGroupId = null): array</code></td><td>列出绑定群组，可按分组筛选。</td></tr>
+          <tr><td><code>getChatByChatId(string $chatId): ?array</code></td><td>按 Telegram chat_id 查询。</td></tr>
+          <tr><td><code>updateChat(int $id, array $data): bool</code></td><td>支持名称、分组和状态。</td></tr>
+          <tr><td><code>deleteChat(int $id): bool</code></td><td>删除绑定记录。</td></tr>
+        </table>
+
+        <h3><span class="method">PHP</span> 状态与会话方法</h3>
+        <table>
+          <tr><th>方法</th><th>说明</th></tr>
+          <tr><td><code>getState(string $key, ?string $default = null): ?string</code></td><td>读取持久化状态。</td></tr>
+          <tr><td><code>setState(string $key, string $value): void</code></td><td>写入持久化状态。</td></tr>
+          <tr><td><code>saveSession(string $chatId, string $step, array $payload = [], ?int $ttl = null): void</code></td><td>保存多步操作会话。</td></tr>
+          <tr><td><code>getSession(string $chatId): ?array</code></td><td>读取未过期会话。</td></tr>
+          <tr><td><code>clearSession(string $chatId): void</code></td><td>清除会话。</td></tr>
+          <tr><td><code>purgeExpiredSessions(): void</code></td><td>清理过期会话。</td></tr>
+        </table>
+
+        <h3><span class="method">PHP</span> 轮询与权限</h3>
+        <pre><code>$svc-&gt;runLongPolling(static function (string $msg): void {
+    echo '[' . date('Y-m-d H:i:s') . '] ' . $msg . PHP_EOL;
+});
+
+if ($svc-&gt;isAdmin('123456789')) {
+    // 允许操作
+}
+
+$svc-&gt;requestStop();</code></pre>
+        <p><code>runLongPolling()</code> 在另一个进程持有轮询锁时会抛出异常。<code>requestStop()</code> 可请求循环退出。</p>
+      </section>
+
+      <section id="telegram-commands">
+        <h2>Telegram 管理指令</h2>
+        <p>只有 chat_id 或 from.id 命中管理员白名单时，指令才会执行。<code>edited_message</code> 不会触发管理操作。</p>
+        <table>
+          <tr><th>指令</th><th>说明</th></tr>
+          <tr><td><code>/start</code>、<code>/help</code></td><td>查看帮助。</td></tr>
+          <tr><td><code>/myid</code></td><td>查看当前 chat_id 和 user_id。</td></tr>
+          <tr><td><code>/group_add &lt;名称&gt; [备注]</code></td><td>创建分组。</td></tr>
+          <tr><td><code>/group_list</code></td><td>列出分组。</td></tr>
+          <tr><td><code>/group_update &lt;分组ID&gt; &lt;新名称&gt; [新备注]</code></td><td>更新分组。</td></tr>
+          <tr><td><code>/group_del &lt;分组ID&gt; [force] [迁移分组ID]</code></td><td>删除分组；<code>force</code> 时迁移关联数据。</td></tr>
+          <tr><td><code>/bot_add</code></td><td>进入分步添加机器人流程。</td></tr>
+          <tr><td><code>/bot_add &lt;分组ID&gt; &lt;名称&gt; &lt;Token&gt; [@用户名]</code></td><td>直接添加机器人。</td></tr>
+          <tr><td><code>/bot_list [分组ID]</code></td><td>查看 Bot 与冷却状态，Token 已脱敏。</td></tr>
+          <tr><td><code>/bot_status &lt;BotID&gt; &lt;1|0&gt;</code></td><td>启用或禁用 Bot。</td></tr>
+          <tr><td><code>/bot_del &lt;BotID&gt;</code></td><td>删除 Bot。</td></tr>
+          <tr><td><code>/chat_bind</code></td><td>进入分步绑定群组流程。</td></tr>
+          <tr><td><code>/chat_bind &lt;ChatID&gt; &lt;分组ID&gt; &lt;群名称&gt;</code></td><td>直接绑定群组。</td></tr>
+          <tr><td><code>/chat_list [分组ID]</code></td><td>查看绑定群组。</td></tr>
+          <tr><td><code>/chat_del &lt;记录ID&gt;</code></td><td>删除群组绑定。</td></tr>
+          <tr><td><code>/send &lt;ChatID&gt; &lt;消息内容&gt;</code></td><td>使用分组中的 Bot 发送预警。</td></tr>
+          <tr><td><code>/cancel</code> 或 <code>取消</code></td><td>取消多步操作并清除会话。</td></tr>
+        </table>
+      </section>
+
+      <section id="send-result">
+        <h2>发送结果格式</h2>
+        <h3>成功</h3>
+        <pre><code>{
+  "ok": true,
+  "chat_id": "-1001234567890",
+  "bot_group_id": 1,
+  "bot_id": 2,
+  "bot_name": "AlertBot",
+  "attempts": 1,
+  "tg_response": {
+    "ok": true,
+    "result": {}
+  }
+}</code></pre>
+
+        <h3>失败</h3>
+        <pre><code>{
+  "ok": false,
+  "chat_id": "-1001234567890",
+  "bot_group_id": 1,
+  "attempts": 0,
+  "reason": "chat_not_found_or_disabled"
+}</code></pre>
+        <h3>常见 reason</h3>
+        <table>
+          <tr><th>reason</th><th>含义</th></tr>
+          <tr><td><code>chat_not_found_or_disabled</code></td><td>目标 chat_id 未绑定或绑定状态被禁用。</td></tr>
+          <tr><td><code>no_available_bot</code></td><td>分组内没有可用且未冷却的 Bot。</td></tr>
+          <tr><td><code>max_retries_exceeded: ...</code></td><td>达到最大重试次数。</td></tr>
+          <tr><td><code>ambiguous_send_result: ...</code></td><td>网络超时或半开连接使 Telegram 是否已接收无法确认；不会盲目重发同一 Bot。</td></tr>
+        </table>
+      </section>
+
+      <section id="database">
+        <h2>数据库结构</h2>
+        <p>默认使用 SQLite WAL 模式、外键约束、<code>busy_timeout=5000</code> 和同步模式 <code>NORMAL</code>。</p>
+        <table>
+          <tr><th>表</th><th>用途</th></tr>
+          <tr><td><code>tg_bot_group</code></td><td>机器人分组。</td></tr>
+          <tr><td><code>tg_bot</code></td><td>Bot 配置、启用状态、冷却时间和最后错误。</td></tr>
+          <tr><td><code>tg_chat</code></td><td>目标 Telegram chat_id 与机器人分组的绑定关系。</td></tr>
+          <tr><td><code>tg_bot_state</code></td><td>持久化键值状态，例如 <code>last_update_id</code>。</td></tr>
+          <tr><td><code>tg_bot_session</code></td><td>管理员多步操作会话及过期时间。</td></tr>
+        </table>
+        <h3>主要字段</h3>
+        <pre><code>tg_bot_group(id, name, remark, created_at, updated_at)
+tg_bot(id, group_id, bot_name, bot_username, bot_token,
+        status, cooldown_until, last_used_at, last_error,
+        created_at, updated_at)
+tg_chat(id, chat_id, chat_name, bot_group_id, status,
+        created_at, updated_at)
+tg_bot_state(k, v, updated_at)
+tg_bot_session(chat_id, step, payload_json, expires_at, updated_at)</code></pre>
+        <p>首次启动时会自动创建表、索引和名为 <code>default</code> 的默认分组。</p>
+      </section>
+
+      <section id="workflow">
+        <h2>发送与限流流程</h2>
+        <ol>
+          <li>检查目标 chat_id 是否绑定且状态启用。</li>
+          <li>获取分组中启用、未冷却且本轮未尝试过的 Bot。</li>
+          <li>在 SQLite 中原子选取并更新 Bot 的最近使用时间。</li>
+          <li>调用 Telegram <code>sendMessage</code>。</li>
+          <li>成功则立即返回。</li>
+          <li>收到明确 Telegram 错误时设置该 Bot 冷却时间并尝试下一 Bot。</li>
+          <li>收到模糊网络超时时将该 Bot 排除本轮、设置冷却，并尝试同组其他 Bot。</li>
+          <li>所有 Bot 不可用或达到重试上限时调用 fallback handler。</li>
+        </ol>
+
+        <h3>多进程注意事项</h3>
+        <ul>
+          <li>Bot 选择使用 <code>BEGIN IMMEDIATE</code>，减少并发选中同一 Bot 的竞态。</li>
+          <li>轮询进程使用 <code>*.poll.lock</code> 文件互斥，不允许重复启动。</li>
+          <li>同一数据库和分组下的多个发送进程仍应使用同一个服务实例或协调运行环境。</li>
+        </ul>
+
+        <h3>轮询游标</h3>
+        <p>成功处理或捕获到单条消息异常后，脚本都会尝试持久化下一条 update offset。持久化成功后才更新内存 offset，避免 SQLite 写入失败后继续前进。</p>
+      </section>
+
+      <section id="security">
+        <h2>安全说明</h2>
+        <ul>
+          <li>Telegram Bot Token 会明文保存在 SQLite 数据库中；应限制数据库目录、进程用户和备份权限。</li>
+          <li>不要在日志、截图或 Git 仓库中粘贴完整 Token。</li>
+          <li><code>/bot_list</code> 和默认 PHP API 不返回完整 Token。</li>
+          <li><code>listBots(..., true)</code> 与 <code>getBot(..., true)</code> 只用于明确需要明文维护的受控场景。</li>
+          <li>管理员白名单支持 chat_id 和 user_id，建议使用用户 ID，避免普通群聊成员继承群权限。</li>
+          <li><code>getUpdates</code> 只接收 <code>message</code>，忽略 <code>edited_message</code>。</li>
+          <li>分组强制删除会迁移关联 Bot 和群组；执行前应确认目标分组。</li>
+        </ul>
+      </section>
+
+      <section id="operations">
+        <h2>运维与故障排查</h2>
+        <h3>后台常驻</h3>
+        <pre><code>cd /path/to/tg
+nohup php bot.php poll &gt;poll.log 2&gt;&amp;1 &amp;</code></pre>
+        <p>启动命令会自动读取当前 <code>bot.php</code> 同目录的 <code>.env</code>。修改配置后需要重启进程。生产环境建议使用 systemd 或 supervisor 管理进程，并设置自动重启。</p>
+
+        <h3>停止进程</h3>
+        <pre><code>kill -TERM &lt;PID&gt;</code></pre>
+        <p>脚本收到 SIGTERM/SIGINT 后会结束当前轮询循环并释放进程锁。由于网络请求可能处于阻塞状态，最长退出等待取决于轮询超时与 CURL 超时。</p>
+
+        <h3>常见问题</h3>
+        <table>
+          <tr><th>现象</th><th>排查</th></tr>
+          <tr><td>指令返回无权限</td><td>检查 <code>TG_ALERT_ADMIN_CHATS</code> 是否包含 chat_id 或 from.id。</td></tr>
+          <tr><td><code>chat_not_found_or_disabled</code></td><td>使用 <code>/chat_list</code> 确认绑定状态；可重新执行 <code>/chat_bind</code>。</td></tr>
+          <tr><td><code>no_available_bot</code></td><td>检查分组是否存在 Bot、状态是否启用、冷却时间是否已过期。</td></tr>
+          <tr><td>发送抛出超长消息错误</td><td>消息必须不超过 4096 字符，分段发送或缩短内容。</td></tr>
+          <tr><td>轮询提示进程已在运行</td><td>检查现有进程是否正常；确认 PID 后再移除失效锁或重启进程，不应直接删除正在运行的锁。</td></tr>
+          <tr><td>数据库锁超时</td><td>检查磁盘空间、并发进程和 SQLite WAL 文件权限。</td></tr>
+          <tr><td>Telegram HTTP 429</td><td>脚本会读取 <code>retry_after</code> 并设置 Bot 冷却；可等待或检查当前群组发送频率。</td></tr>
+        </table>
+
+        <h3>健康检查建议</h3>
+        <pre><code>php -l /path/bot.php
+php /path/bot.php offset
+tail -n 100 /data/tg/poll.log</code></pre>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

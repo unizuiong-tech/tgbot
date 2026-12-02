@@ -1,0 +1,5 @@
+.env
+/sqlite/
+*.sqlite
+*.sqlite-*
+*.sqlite.poll.lock

@@ -1,0 +1,47 @@
+【1. 业务触发】
+   │ 传入参数：目标 chat_id (如 -100123456789) + 消息内容
+   ▼
+【2. 路由定位分组】
+   │ 执行 SQL: SELECT bot_group_id FROM tg_chat WHERE chat_id = :chat_id AND status = 1;
+   │ 查出该群绑定的 bot_group_id (假设为 Group A)
+   ▼
+【3. 挑选健康 Bot (平滑轮询算法)】
+   │ 执行 SQL:
+   │ SELECT * FROM tg_bot 
+   │ WHERE group_id = :bot_group_id 
+   │   AND status = 1 
+   │   AND cooldown_until < :current_timestamp -- 条件：未在限流冷却期
+   │ ORDER BY last_used_at ASC                   -- 逻辑：挑选最久没用过的 Bot (Round-Robin)
+   │ LIMIT 1;
+   ▼
+【4. 判断挑选结果】
+   ├─── [ 结果 A: 查无可用 Bot ]
+   │      └─ 说明：该组下所有 Bot 都被封禁或处于 429 冷却期！
+   │      └─ 处理：将消息推入延时重试队列，或者触发兜底报警。
+   │
+   └─── [ 结果 B: 成功拿到 Bot (假设为 Bot_01) ]
+          │
+          ▼
+   【5. 更新最后使用时间】
+          │ 执行 SQL: UPDATE tg_bot SET last_used_at = :current_timestamp WHERE id = Bot_01.id;
+          │ (确保下次挑选时，请求会平摊给其他 Bot)
+          │
+          ▼
+   【6. 请求 Telegram API】
+          │ POST https://api.telegram.org/bot<TOKEN>/sendMessage
+          │
+     ┌────┴────────────────────────────────┐
+     ▼                                     ▼
+【发送成功 (HTTP 200)】             【发送失败 (HTTP 429 / 其他报错)】
+     │                                     │
+     └─ 流程正常结束                         ├── 解析 TG 返回的 retry_after: 30
+                                           │
+                                           ├── 执行 SQL 设置退避冷却与报错日志:
+                                           │   UPDATE tg_bot SET 
+                                           │     cooldown_until = (:current_timestamp + 30),
+                                           │     last_error = 'HTTP 429: Too Many Requests',
+                                           │     updated_at = :current_timestamp
+                                           │   WHERE id = Bot_01.id;
+                                           │
+                                           └─ 触发【自动重试】：跳回【步骤 3】，系统自动
+                                              剔除 Bot_01，挑选组内的下一个 Bot 重试！
